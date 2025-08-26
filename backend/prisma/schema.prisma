@@ -1,0 +1,479 @@
+// This is your Prisma schema file for Cloud File Sharing System
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User model with enhanced security features
+model User {
+  id                String   @id @default(cuid())
+  email             String   @unique
+  username          String   @unique
+  password          String   // Hashed with bcrypt
+  firstName         String
+  lastName          String
+  avatar            String?
+  role              UserRole @default(VIEWER)
+  
+  // Security fields
+  isActive          Boolean  @default(true)
+  isVerified        Boolean  @default(false)
+  emailVerifiedAt   DateTime?
+  lastLogin         DateTime?
+  lastLoginIp       String?
+  failedLoginAttempts Int    @default(0)
+  lockedUntil       DateTime?
+  
+  // Two-Factor Authentication
+  twoFactorEnabled  Boolean  @default(false)
+  twoFactorSecret   String?
+  backupCodes       String[] // Encrypted backup codes
+  
+  // Encryption keys (encrypted with master password)
+  masterKeyHash     String?  // For key derivation
+  encryptedPrivateKey String? // User's private key (encrypted)
+  publicKey         String?  // User's public key
+  keyVersion        Int      @default(1)
+  
+  // Preferences
+  preferences       Json     @default("{}")
+  timezone          String   @default("UTC")
+  language          String   @default("en")
+  
+  // Audit fields
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  deletedAt         DateTime?
+  
+  // Relationships
+  ownedFiles        File[]   @relation("FileOwner")
+  sharedFiles       FileShare[]
+  permissions       FilePermission[]
+  downloadHistory   DownloadHistory[]
+  auditLogs         AuditLog[]
+  sessions          UserSession[]
+  notifications     Notification[]
+  apiKeys           ApiKey[]
+
+  @@map("users")
+}
+
+// File model with encryption support
+model File {
+  id                String   @id @default(cuid())
+  filename          String
+  originalName      String
+  mimeType          String
+  size              BigInt
+  
+  // Encryption fields
+  encryptedKey      String   // File encryption key (encrypted with user's public key)
+  encryptionAlgorithm String @default("AES-256-GCM")
+  iv                String   // Initialization vector
+  authTag           String   // Authentication tag for GCM
+  keyVersion        Int      @default(1)
+  
+  // File metadata (encrypted)
+  encryptedMetadata String?  // JSON metadata encrypted
+  checksum          String   // SHA-256 hash of encrypted file
+  
+  // Storage information
+  storagePath       String
+  storageProvider   StorageProvider @default(LOCAL)
+  storageRegion     String?
+  
+  // File properties
+  isPublic          Boolean  @default(false)
+  isDeleted         Boolean  @default(false)
+  deletedAt         DateTime?
+  
+  // Versioning
+  version           Int      @default(1)
+  parentFileId      String?
+  parentFile        File?    @relation("FileVersions", fields: [parentFileId], references: [id])
+  versions          File[]   @relation("FileVersions")
+  
+  // Security
+  virusScanned      Boolean  @default(false)
+  virusScanResult   String?
+  quarantined       Boolean  @default(false)
+  
+  // Access control
+  ownerId           String
+  owner             User     @relation("FileOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  
+  // Audit fields
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  lastAccessedAt    DateTime?
+  
+  // Relationships
+  shares            FileShare[]
+  permissions       FilePermission[]
+  downloadHistory   DownloadHistory[]
+  auditLogs         AuditLog[]
+  tags              FileTag[]
+
+  @@map("files")
+  @@index([ownerId])
+  @@index([mimeType])
+  @@index([createdAt])
+  @@index([isDeleted])
+}
+
+// File sharing with advanced security
+model FileShare {
+  id                String   @id @default(cuid())
+  token             String   @unique // Cryptographically secure token
+  
+  // Share settings
+  password          String?  // Hashed password for share protection
+  expiresAt         DateTime?
+  maxDownloads      Int?
+  downloadCount     Int      @default(0)
+  
+  // Access restrictions
+  allowedIps        String[] // IP whitelist
+  allowedDomains    String[] // Domain whitelist
+  requireAuth       Boolean  @default(false)
+  
+  // Share metadata
+  title             String?
+  description       String?
+  customMessage     String?
+  
+  // Security settings
+  trackDownloads    Boolean  @default(true)
+  notifyOnAccess    Boolean  @default(true)
+  requirePassword   Boolean  @default(false)
+  
+  // Status
+  isActive          Boolean  @default(true)
+  isRevoked         Boolean  @default(false)
+  revokedAt         DateTime?
+  revokedReason     String?
+  
+  // Relationships
+  fileId            String
+  file              File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  sharedById        String
+  sharedBy          User     @relation(fields: [sharedById], references: [id])
+  
+  // Audit fields
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  lastAccessedAt    DateTime?
+  
+  // Relationships
+  downloadHistory   DownloadHistory[]
+  auditLogs         AuditLog[]
+
+  @@map("file_shares")
+  @@index([token])
+  @@index([expiresAt])
+  @@index([isActive])
+}
+
+// Granular file permissions
+model FilePermission {
+  id                String   @id @default(cuid())
+  
+  // Permission details
+  permission        Permission
+  canRead           Boolean  @default(true)
+  canWrite          Boolean  @default(false)
+  canDelete         Boolean  @default(false)
+  canShare          Boolean  @default(false)
+  canAdmin          Boolean  @default(false)
+  
+  // Time-based permissions
+  validFrom         DateTime?
+  validUntil        DateTime?
+  
+  // Conditional permissions
+  ipRestrictions    String[] // IP whitelist
+  timeRestrictions  Json?    // Time-based restrictions
+  
+  // Relationships
+  fileId            String
+  file              File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grantedById       String?
+  grantedBy         User?    @relation("PermissionGranter", fields: [grantedById], references: [id])
+  
+  // Audit fields
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  revokedAt         DateTime?
+
+  @@map("file_permissions")
+  @@unique([fileId, userId])
+  @@index([userId])
+  @@index([permission])
+}
+
+// Download history and analytics
+model DownloadHistory {
+  id                String   @id @default(cuid())
+  
+  // Download details
+  downloadedAt      DateTime @default(now())
+  ipAddress         String
+  userAgent         String
+  country           String?
+  city              String?
+  
+  // Device information
+  deviceType        String?
+  browser           String?
+  os                String?
+  
+  // Download metadata
+  downloadSize      BigInt?
+  downloadDuration  Int?     // in milliseconds
+  success           Boolean  @default(true)
+  errorMessage      String?
+  
+  // Security information
+  isAnonymous       Boolean  @default(false)
+  isSuspicious      Boolean  @default(false)
+  riskScore         Float?   // 0-1 risk assessment
+  
+  // Relationships
+  fileId            String
+  file              File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  userId            String?
+  user              User?    @relation(fields: [userId], references: [id])
+  shareId           String?
+  share             FileShare? @relation(fields: [shareId], references: [id])
+
+  @@map("download_history")
+  @@index([fileId])
+  @@index([downloadedAt])
+  @@index([ipAddress])
+  @@index([userId])
+}
+
+// User sessions for security tracking
+model UserSession {
+  id                String   @id @default(cuid())
+  sessionToken      String   @unique
+  
+  // Session details
+  ipAddress         String
+  userAgent         String
+  country           String?
+  city              String?
+  
+  // Device information
+  deviceType        String?
+  browser           String?
+  os                String?
+  deviceFingerprint String?
+  
+  // Session status
+  isActive          Boolean  @default(true)
+  lastActivity      DateTime @default(now())
+  expiresAt         DateTime
+  
+  // Security flags
+  isSuspicious      Boolean  @default(false)
+  riskScore         Float?
+  
+  // Relationships
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Audit fields
+  createdAt         DateTime @default(now())
+  revokedAt         DateTime?
+
+  @@map("user_sessions")
+  @@index([userId])
+  @@index([sessionToken])
+  @@index([expiresAt])
+}
+
+// Comprehensive audit logging
+model AuditLog {
+  id                String   @id @default(cuid())
+  
+  // Action details
+  action            AuditAction
+  resource          String   // Resource type (file, user, share, etc.)
+  resourceId        String?  // Resource ID
+  
+  // Request details
+  ipAddress         String?
+  userAgent         String?
+  method            String?  // HTTP method
+  endpoint          String?  // API endpoint
+  
+  // Change details
+  oldValues         Json?    // Previous values
+  newValues         Json?    // New values
+  metadata          Json?    // Additional metadata
+  
+  // Security context
+  riskScore         Float?
+  isSuspicious      Boolean  @default(false)
+  
+  // Relationships
+  userId            String?
+  user              User?    @relation(fields: [userId], references: [id])
+  fileId            String?
+  file              File?    @relation(fields: [fileId], references: [id])
+  shareId           String?
+  share             FileShare? @relation(fields: [shareId], references: [id])
+  
+  // Audit fields
+  timestamp         DateTime @default(now())
+
+  @@map("audit_logs")
+  @@index([userId])
+  @@index([action])
+  @@index([timestamp])
+  @@index([resource])
+}
+
+// File tags for organization
+model FileTag {
+  id                String   @id @default(cuid())
+  name              String
+  color             String?
+  
+  // Relationships
+  fileId            String
+  file              File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  
+  // Audit fields
+  createdAt         DateTime @default(now())
+
+  @@map("file_tags")
+  @@unique([fileId, name])
+}
+
+// API keys for programmatic access
+model ApiKey {
+  id                String   @id @default(cuid())
+  name              String
+  keyHash           String   @unique // Hashed API key
+  
+  // Key properties
+  permissions       String[] // Array of permissions
+  isActive          Boolean  @default(true)
+  expiresAt         DateTime?
+  lastUsedAt        DateTime?
+  
+  // Rate limiting
+  rateLimit         Int      @default(1000) // Requests per hour
+  currentUsage      Int      @default(0)
+  
+  // Relationships
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Audit fields
+  createdAt         DateTime @default(now())
+  revokedAt         DateTime?
+
+  @@map("api_keys")
+  @@index([userId])
+  @@index([keyHash])
+}
+
+// Notifications system
+model Notification {
+  id                String   @id @default(cuid())
+  title             String
+  message           String
+  type              NotificationType
+  
+  // Notification properties
+  isRead            Boolean  @default(false)
+  readAt            DateTime?
+  priority          NotificationPriority @default(NORMAL)
+  
+  // Additional data
+  metadata          Json?
+  actionUrl         String?
+  
+  // Relationships
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Audit fields
+  createdAt         DateTime @default(now())
+
+  @@map("notifications")
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+}
+
+// Enums
+enum UserRole {
+  VIEWER
+  EDITOR
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum Permission {
+  READ
+  WRITE
+  DELETE
+  SHARE
+  ADMIN
+}
+
+enum StorageProvider {
+  LOCAL
+  AWS_S3
+  GOOGLE_CLOUD
+  AZURE_BLOB
+  MINIO
+}
+
+enum AuditAction {
+  USER_LOGIN
+  USER_LOGOUT
+  USER_REGISTER
+  USER_UPDATE
+  USER_DELETE
+  FILE_UPLOAD
+  FILE_DOWNLOAD
+  FILE_DELETE
+  FILE_SHARE
+  FILE_UNSHARE
+  SHARE_ACCESS
+  PERMISSION_GRANT
+  PERMISSION_REVOKE
+  SECURITY_ALERT
+  SYSTEM_CONFIG
+}
+
+enum NotificationType {
+  INFO
+  SUCCESS
+  WARNING
+  ERROR
+  SECURITY_ALERT
+  FILE_SHARED
+  DOWNLOAD_ALERT
+  SYSTEM_UPDATE
+}
+
+enum NotificationPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
